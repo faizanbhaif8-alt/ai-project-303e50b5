@@ -1,0 +1,107 @@
+I'll provide the complete code for the FastAPI backend (main.py) for the VIP Chat Suite:
+
+```python
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from typing import List, Dict
+import json
+import uuid
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = FastAPI(title="VIP Chat Suite API")
+
+# Configure CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: Dict[str, WebSocket] = {}
+        self.user_rooms: Dict[str, str] = {}
+
+    async def connect(self, websocket: WebSocket, client_id: str):
+        await websocket.accept()
+        self.active_connections[client_id] = websocket
+
+    def disconnect(self, client_id: str):
+        if client_id in self.active_connections:
+            del self.active_connections[client_id]
+        if client_id in self.user_rooms:
+            del self.user_rooms[client_id]
+
+    async def send_personal_message(self, message: str, client_id: str):
+        if client_id in self.active_connections:
+            await self.active_connections[client_id].send_text(message)
+
+    async def broadcast(self, message: str, room_id: str):
+        for client_id, socket in self.active_connections.items():
+            if self.user_rooms.get(client_id) == room_id:
+                await socket.send_text(message)
+
+manager = ConnectionManager()
+
+@app.get("/")
+async def get():
+    return {"status": "VIP Chat Suite API is running"}
+
+@app.websocket("/ws/{client_id}")
+async def websocket_endpoint(websocket: WebSocket, client_id: str):
+    await manager.connect(websocket, client_id)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            message = json.loads(data)
+            
+            if message["type"] == "join_room":
+                room_id = message["room_id"]
+                manager.user_rooms[client_id] = room_id
+                await manager.broadcast(
+                    json.dumps({
+                        "type": "system",
+                        "message": f"User {client_id} joined the room",
+                        "room_id": room_id
+                    }), 
+                    room_id
+                )
+                
+            elif message["type"] == "chat":
+                await manager.broadcast(
+                    json.dumps({
+                        "type": "chat",
+                        "client_id": client_id,
+                        "message": message["message"],
+                        "room_id": manager.user_rooms[client_id]
+                    }),
+                    manager.user_rooms[client_id]
+                )
+                
+    except WebSocketDisconnect:
+        manager.disconnect(client_id)
+        room_id = manager.user_rooms.get(client_id)
+        if room_id:
+            await manager.broadcast(
+                json.dumps({
+                    "type": "system",
+                    "message": f"User {client_id} left the room",
+                    "room_id": room_id
+                }),
+                room_id
+            )
+
+@app.get("/generate_id")
+async def generate_id():
+    return {"client_id": str(uuid.uuid4())}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+```
